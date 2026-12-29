@@ -1,1 +1,0 @@
-{"id":"moderator","name":"群管指令","version":"1.0.0","author":"酷猫爱玩机","description":"仅已登记的管理角色可使用 /群管、/禁言、/解禁、/撤回。","events":["GROUP_MESSAGE_CREATE","GROUP_AT_MESSAGE_CREATE"],"permissions":["reply","manage"],"config":{"seconds":600}}

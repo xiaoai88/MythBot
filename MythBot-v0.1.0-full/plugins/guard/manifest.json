@@ -1,1 +1,0 @@
-{"id":"guard","name":"广告巡查","version":"1.0.0","author":"酷猫爱玩机","description":"按群检测引流、链接、重复刷屏和图片内容。默认只记录。","events":["GROUP_AT_MESSAGE_CREATE","GROUP_MESSAGE_CREATE"],"permissions":["flag"],"config":{"aliases":{"薇信":"微信","威信":"微信","徵信":"微信","v信":"微信","vx":"微信"}}}
