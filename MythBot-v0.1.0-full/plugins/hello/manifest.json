@@ -1,0 +1,1 @@
+{"id":"hello","name":"基础指令","version":"1.0.0","author":"酷猫爱玩机","description":"发送 /你好、/帮助 或 /身份 获取当前 OpenID。","events":["GROUP_MESSAGE_CREATE","GROUP_AT_MESSAGE_CREATE","C2C_MESSAGE_CREATE"],"permissions":["reply"],"config":{"greeting":"你好，神话机器人已上线。"}}
