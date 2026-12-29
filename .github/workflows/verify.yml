@@ -1,0 +1,37 @@
+name: MythBot
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile
+        run: |
+          npm --prefix web ci --no-audit --no-fund
+          npm --prefix web run build
+          python build.py
+          python tests/ports.py
+      - name: Build and start
+        run: |
+          bash install.sh --port 19090 | sed '/首次安装码/d'
+          curl -fsS http://127.0.0.1:19090/health
+          curl -fsS http://127.0.0.1:19090/ | grep '神话机器人'
+      - name: Test disposable installation
+        run: |
+          docker compose stop app
+          docker compose run --rm --no-deps -T -v "$PWD/tests:/opt/myth/tests:ro" -e PYTHONPATH=/opt/myth/mythbot.pyz app python -m tests.integration
+          docker compose up -d --wait
+          curl -fsS http://127.0.0.1:19090/api/status | grep '"setup":false'
+      - if: failure()
+        run: docker compose logs --tail 60 app runner
+      - if: always()
+        run: docker compose down --volumes

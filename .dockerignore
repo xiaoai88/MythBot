@@ -1,0 +1,12 @@
+.env*
+.git/
+.github/
+backups/
+web/node_modules/
+web/src/
+**/__pycache__/
+.ruff_cache/
+.pytest_cache/
+.venv/
+tests/
+*.zip
