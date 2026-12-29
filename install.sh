@@ -92,7 +92,10 @@ import socket, sys
 host, port = sys.argv[1:]
 with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as sock:
     try:
+        # Match Uvicorn on Linux. Allow TIME_WAIT, never share a live listener.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((host, int(port)))
+        sock.listen(1)
     except OSError:
         sys.exit(1)
 PY

@@ -87,6 +87,19 @@ class PortTest(unittest.TestCase):
             self.invoke(MAPPING=f"127.0.0.1:{busy}")
             self.assertIn(f"PORT={busy}\n", self.env.read_text())
 
+    def test_restart_after_tcp_close(self):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            self.invoke("--port", str(port), status=2)
+            with socket.create_connection(listener.getsockname()) as client:
+                conn, _ = listener.accept()
+                conn.close()
+                self.assertEqual(client.recv(1), b"")
+        self.invoke("--port", str(port))
+
     def test_change_and_failure(self):
         self.invoke("--port", "9090")
         with self.env.open("a") as f:
