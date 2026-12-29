@@ -4,24 +4,27 @@ cd "$(dirname "$0")"
 umask 077
 
 usage() {
-  echo '用法：bash install.sh [--port 端口号]，例如 bash install.sh --port 9090'
+  echo '用法：bash install.sh [--port 后台端口] [--redis-port 宝塔Redis端口]'
 }
 requested=${PORT-}
-case "$#" in
-  0) ;;
-  1)
-    case "$1" in
-      -h|--help) usage; exit 0 ;;
-      --port=*) requested=${1#*=} ;;
-      *) requested=$1 ;;
-    esac ;;
-  2)
-    [[ $1 == --port || $1 == -p ]] || { usage >&2; exit 2; }
-    requested=$2 ;;
-  *) usage >&2; exit 2 ;;
-esac
-if (( $# )) && [[ -z $requested ]]; then usage >&2; exit 2; fi
+redis_port=${REDIS_PORT-}
+while (( $# )); do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    -p|--port|--redis-port)
+      (( $# >= 2 )) && [[ -n $2 ]] || { usage >&2; exit 2; }
+      if [[ $1 == --redis-port ]]; then redis_port=$2; else requested=$2; fi
+      shift 2 ;;
+    --port=?*) requested=${1#*=}; shift ;;
+    --redis-port=?*) redis_port=${1#*=}; shift ;;
+    [0-9]*) requested=$1; shift ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
 unset PORT
+command -v python3 >/dev/null || { echo '请先安装 Python 3（安装检查只使用标准库）。' >&2; exit 1; }
+exec 9>.maintenance.lock
+flock -n 9 || { echo '已有 MythBot 安装或维护任务正在运行。' >&2; exit 1; }
 
 # Read only the two literal settings written by this installer. Never source .env.
 setting() {
@@ -49,9 +52,16 @@ if [[ -f .env ]]; then
   saved=${saved:-8080}
   bind=$(setting BIND)
   bind=${bind:-127.0.0.1}
+  if [[ -z $redis_port ]]; then redis_port=$(setting REDIS_PORT); fi
+  export REDIS_PASS_B64="${REDIS_PASS_B64:-$(setting REDIS_PASS_B64)}"
+  [[ -n $(setting SETUP_TOKEN) && -n $(setting MASTER_KEY) ]] || { echo '请恢复原 .env 密钥。' >&2; exit 1; }
   current=$(docker compose port app 8080 2>/dev/null || true)
-elif docker volume inspect mythbot_mysql >/dev/null 2>&1; then
-  echo '已有数据库，需先恢复原 .env。' >&2
+  active=$(docker compose ps --status running -q app 2>/dev/null || true)
+  if [[ -n $active && $(docker inspect -f '{{.HostConfig.NetworkMode}}' "$active") == host ]]; then
+    current=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$active" | awk -F= '$1=="BIND" {h=$2} $1=="PORT" {p=$2} END {if(h ~ /:/) h="[" h "]";print h ":" p}')
+  fi
+elif [[ -e data/identity.json || -e data/legacy.json ]] || docker volume inspect mythbot_mysql >/dev/null 2>&1; then
+  echo '检测到旧数据，请先恢复原 .env。' >&2
   exit 1
 else
   bind=${BIND:-127.0.0.1}
@@ -61,33 +71,31 @@ unset BIND
 address=$bind
 if [[ $bind == *:* ]]; then address="[$bind]"; fi
 
+redis_port=${redis_port:-6379}
+valid_port "$redis_port" || { echo 'Redis 端口无效。' >&2; exit 2; }
+export REDIS_PORT=$((10#$redis_port))
+REDIS_PASS_B64=$(python3 manage.py redis)
+export REDIS_PASS_B64
+unset REDIS_PASSWORD
+echo "宝塔 Redis 已连接 · 127.0.0.1:$REDIS_PORT"
+
 # An unchanged mapping owned by this Compose service is valid on upgrades.
 available() {
-  local port=$1 ports listeners
+  local port=$1 ports
   if [[ $current == "$address:$port" ]]; then return 0; fi
   ports=$(docker ps --format '{{.Ports}}') || return 1
   if grep -Eq ":${port}->[0-9]+/tcp" <<<"$ports"; then
     return 1
   fi
-  if command -v python3 >/dev/null; then
-    python3 - "$bind" "$port" <<'PY'
+  python3 - "$bind" "$port" <<'PY'
 import socket, sys
 host, port = sys.argv[1:]
 with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as sock:
     try:
         sock.bind((host, int(port)))
-    except PermissionError:
-        # A rootful Docker daemon may still publish a privileged port.
-        pass
     except OSError:
         sys.exit(1)
 PY
-  elif command -v ss >/dev/null && listeners=$(ss -H -ltn "sport = :$port" 2>/dev/null); then
-    [[ -z $listeners ]]
-  else
-    # Docker performs the final bind check, including concurrent changes.
-    return 0
-  fi
 }
 
 port=${requested:-$saved}
@@ -111,29 +119,51 @@ while true; do
 done
 
 random_hex() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
-tmp=$(mktemp .env.XXXXXX)
+tmp=$(mktemp .env.mythbot.XXXXXX)
 trap 'rm -f -- "$tmp"' EXIT
 if (( new )); then
-  for name in DB_ROOT DB_PASSWORD CACHE_PASSWORD MASTER_KEY SETUP_TOKEN; do
+  for name in MASTER_KEY SETUP_TOKEN; do
     printf '%s=%s\n' "$name" "$(random_hex)" >> "$tmp"
   done
   printf 'BIND=%s\n' "$bind" >> "$tmp"
 else
-  awk '!/^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=/' .env > "$tmp"
+  awk '!/^[[:space:]]*(export[[:space:]]+)?(PORT|APP_UID|REDIS_PORT|REDIS_PASS_B64|HEALTH_HOST|DB_ROOT|DB_PASSWORD|CACHE_PASSWORD)[[:space:]]*=/' .env > "$tmp"
 fi
-printf 'PORT=%s\n' "$port" >> "$tmp"
-export PORT="$port" BIND="$bind"
+[[ ! -L data ]] || { echo '数据目录不能是符号链接。' >&2; exit 1; }
+mkdir -p data
+APP_UID=$(id -u)
+if (( APP_UID == 0 )); then
+  APP_UID=10001
+  chown 10001:10001 data
+fi
+chmod 700 data
+HEALTH_HOST=$address
+if [[ $bind == 0.0.0.0 ]]; then HEALTH_HOST=127.0.0.1; fi
+if [[ $bind == :: ]]; then HEALTH_HOST='[::1]'; fi
+export PORT="$port" BIND="$bind" APP_UID HEALTH_HOST
+printf 'PORT=%s\nREDIS_PORT=%s\nREDIS_PASS_B64=%s\nAPP_UID=%s\nHEALTH_HOST=%s\n' "$port" "$REDIS_PORT" "$REDIS_PASS_B64" "$APP_UID" "$HEALTH_HOST" >> "$tmp"
 docker compose --env-file "$tmp" config -q
-if (( new )); then
-  # Save generated keys before the database volume is initialized.
-  mv "$tmp" .env
+if (( new )); then mv "$tmp" .env; fi
+legacy=0
+if [[ ! -f data/.imported ]] && docker volume inspect mythbot_mysql >/dev/null 2>&1; then
+  legacy=1
+  mkdir -p backups
+  if [[ ! -f backups/legacy.env ]]; then cp .env backups/legacy.env; fi
+  docker compose build
+  python3 manage.py migrate
 fi
-docker compose up -d --build --wait --wait-timeout 300
+if (( legacy )); then
+  docker compose up -d --no-build --wait --wait-timeout 300
+else
+  docker compose up -d --build --wait --wait-timeout 300
+fi
 if (( ! new )); then mv "$tmp" .env; fi
+touch data/ready
+if [[ -f data/.imported ]]; then python3 manage.py retire; fi
 printf 'MythBot 已就绪 · http://%s:%s\n' "$address" "$port"
 if (( ! new )) && [[ $port != "$saved" ]]; then
   echo "端口已从 $saved 改为 $port。使用反向代理时，请同步修改目标端口。"
 fi
-if docker compose exec -T app python -c "import urllib.request,json,sys;sys.exit(0 if json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/status'))['setup'] else 1)"; then
+if docker compose exec -T app python -c "import urllib.request,json,sys;sys.exit(0 if json.load(urllib.request.urlopen('http://$HEALTH_HOST:$port/api/status'))['setup'] else 1)"; then
   printf '首次安装码 %s\n' "$(sed -n 's/^SETUP_TOKEN=//p' .env)"
 fi

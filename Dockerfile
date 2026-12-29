@@ -17,5 +17,4 @@ COPY plugins/ plugins/
 COPY web/dist/ web/dist/
 RUN chmod -R a+rX /opt/myth && python -c "import sys; sys.path.insert(0,'mythbot.pyz'); import myth.main"
 USER 10001:10001
-EXPOSE 8080
 CMD ["python","mythbot.pyz"]

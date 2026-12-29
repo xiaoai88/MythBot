@@ -1,31 +1,5 @@
 name: mythbot
 services:
-  mysql:
-    image: mysql:8.4
-    restart: unless-stopped
-    environment:
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT:?run install.sh}
-      MYSQL_DATABASE: myth
-      MYSQL_USER: myth
-      MYSQL_PASSWORD: ${DB_PASSWORD:?run install.sh}
-    volumes:
-      - mysql:/var/lib/mysql
-    healthcheck:
-      test: ["CMD-SHELL","MYSQL_PWD=$$MYSQL_PASSWORD mysql -h127.0.0.1 -u myth myth -e 'SELECT 1'"]
-      interval: 5s
-      timeout: 5s
-      retries: 36
-    networks: [private]
-  redis:
-    image: redis:7.4-alpine
-    restart: unless-stopped
-    command: ["redis-server","--save","","--appendonly","no","--requirepass","${CACHE_PASSWORD:?run install.sh}"]
-    healthcheck:
-      test: ["CMD-SHELL","REDISCLI_AUTH=${CACHE_PASSWORD} redis-cli ping | grep PONG"]
-      interval: 5s
-      timeout: 4s
-      retries: 15
-    networks: [private]
   runner:
     build:
       context: .
@@ -52,35 +26,31 @@ services:
       target: app
     restart: unless-stopped
     depends_on:
-      mysql: {condition: service_healthy}
-      redis: {condition: service_healthy}
       runner: {condition: service_healthy}
     environment:
-      DB_HOST: mysql
-      DB_PASSWORD: ${DB_PASSWORD}
+      BIND: ${BIND:-127.0.0.1}
+      PORT: ${PORT:-8080}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASS_B64: ${REDIS_PASS_B64:-}
       MASTER_KEY: ${MASTER_KEY:?run install.sh}
       SETUP_TOKEN: ${SETUP_TOKEN:?run install.sh}
-      REDIS_URL: redis://:${CACHE_PASSWORD}@redis:6379/0
       SECURE_COOKIE: ${SECURE_COOKIE:-0}
       AI_URL: ${AI_URL:-}
       AI_MODEL: ${AI_MODEL:-}
       AI_KEY: ${AI_KEY:-}
-    ports:
-      - "${BIND:-127.0.0.1}:${PORT:-8080}:8080"
-    networks: [private, edge]
-    volumes: ["jobs:/jobs"]
+    network_mode: host
+    user: "${APP_UID:-10001}:10001"
+    volumes:
+      - "jobs:/jobs"
+      - "./data:/data:Z"
     read_only: true
     tmpfs: ["/tmp:size=128m,mode=1777,noexec,nosuid,nodev"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=4)"]
+      test: ["CMD","python","-c","import urllib.request,os; urllib.request.urlopen('http://${HEALTH_HOST:-127.0.0.1}:'+os.environ['PORT']+'/health',timeout=4)"]
       interval: 10s
       timeout: 6s
       retries: 12
-networks:
-  private: {internal: true}
-  edge: {}
 volumes:
-  mysql: {}
   jobs: {}

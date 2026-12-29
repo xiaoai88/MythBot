@@ -1,6 +1,6 @@
 # 神话机器人框架 MythBot
 
-v0.1.0 · 酷猫爱玩机 · QQ 群聊与单聊 · [搭建说明](INSTALL.md)
+v0.2.0 · 酷猫爱玩机 · QQ 群聊与单聊 · [搭建说明](INSTALL.md)
 
 ## 快速验证
 
@@ -11,10 +11,20 @@ v0.1.0 · 酷猫爱玩机 · QQ 群聊与单聊 · [搭建说明](INSTALL.md)
 ## 运行结构
 
 - `app` 运行 CPython 3.12、FastAPI、Vue 3 与 TypeScript 编译的管理台。每个 AppID 独立选择 Webhook 或 WebSocket。网关默认事件位值 33554432，按平台批准的事件位组合调整。断开后重新鉴权，最长约 90 秒退避，离线期间不能保证补发。
-- `mysql` 保存配置、插件源码与状态、任务队列、日志和每日计数。机器人密钥和排队消息使用 MASTER_KEY 加密。主密钥丢失后无法解密，切勿重新生成。管理员密码使用 scrypt 加盐保存。Web 管理员只有一个账号，修改凭据会使现有会话失效。
-- `redis` 保存 12 小时登录会话、登录限次、刷屏与违规计数。重启缓存会清空这些临时状态。
-- `runner` 通过专用卷接收任务，无外网，不挂载数据库、Docker 套接字和主服务环境。每次调用以独立低权限 Python 进程执行。隔离不能保证任意第三方代码安全，请审核源码。不要在插件配置、日志、测试或仓库中存放秘密。
+- `data/` 保存在宿主机。配置与插件按键分文件存入 `state/`，使用临时文件同步落盘再原子替换。队列在 `queue/`，日志按日写入 `logs/`，计数合并写入 `totals.json`。异常断电可能损失最近数秒的计数。机器人密钥和排队消息使用 MASTER_KEY 加密。主密钥丢失后无法解密，切勿重新生成。管理员密码使用 scrypt 加盐保存。Web 管理员只有一个账号，修改凭据会使现有会话失效。
+- 应用使用 Linux 主机网络访问宝塔 Redis，限本机 127.0.0.1，默认 6379。仅读写 DB 0 内本实例独立的 mythbot 前缀，保存登录会话、限次、去重及违规计数，不清库。缓存过期或被淘汰会重置相应临时状态。密码通过隐藏输入读取，在 .env 中做 Base64 编码，需按明文密钥保护。
+- `runner` 通过专用卷接收任务，无外网，不挂载本地数据目录、Docker 套接字和主服务环境。每次调用以独立低权限 Python 进程执行。隔离不能保证任意第三方代码安全，请审核源码。不要在插件配置、日志、测试或仓库中存放秘密。
 - 单实例顺序消费，勿增加 Uvicorn workers 或横向复制 app。回调先验签并写入队列，再返回 ACK。相同机器人、群和消息 ID 在 24 小时内去重，等候超过 240 秒的事件放弃。执行前认领，进程中断时可能丢失该次动作，防止重复处罚。日志保留 30 天，按北京时间统计。慢插件、图片扫描和外部模型可能延长队列等待。
+
+## 本地备份与旧版升级
+
+首次创建管理员后自动快照，以后每小时检查，按北京时间每天保存一份，保留最近 7 份。快照包含配置、插件、插件存储和统计。手动备份短暂停顿主服务，并包含日志，两种方式均不包含 .env、待执行消息或 Redis 临时状态。请将备份和原 .env 分开存放，数据文件及备份不得放在网站公开目录。
+
+恢复时停止 app，另存整个 data 目录，将可信压缩包解压到新的 data 目录，保持原始所有者、权限和原 .env，执行 `bash install.sh`。部署用户需与原实例一致。单进程持有写锁，重复启动会失败。
+
+旧版只有 .env 时自动保留端口和密钥。存在旧卷时从项目专属容器只读导出配置、插件、统计和日志。导入完成且新版启动正常后移除项目旧 MySQL、Redis 容器，保留原卷和 backups/legacy.env。旧队列和缓存不迁移。找不到旧容器或卷不匹配时停止，避免覆盖数据。已有正常业务时先确认没有待处理事件。
+
+`bash cleanup.sh --images` 仅清理项目临时文件和未被容器引用的 mysql:8.4、redis:7.4-alpine 镜像标签。标签在同一 Docker 主机上共享，其他项目若保留这两个标签作离线使用，省略 --images。未完成的共享镜像层交给 Docker 管理，不执行全局清理。
 
 ## 群组与权限
 
@@ -153,6 +163,6 @@ npm --prefix web run build
 python3.12 build.py
 ```
 
-前端产物位于 `web/dist`，后端产物为 `release/mythbot.pyz`，运行时依赖由 Docker 安装。执行器使用独立的 runner.py 和 worker.py。GitHub Actions 会重新编译并在临时环境构建容器，使用空数据库和模拟 QQ 响应验证安装、验签、去重、群管、私聊、插件生命周期与重启。集成测试仅供一次性测试库使用，会创建管理员且写入测试数据。
+前端产物位于 `web/dist`，后端产物为 `release/mythbot.pyz`，运行时依赖由 Docker 安装。执行器使用独立的 runner.py 和 worker.py。GitHub Actions 会重新编译并在临时环境构建容器，使用临时本地目录和宿主机 Redis和模拟 QQ 响应验证安装、验签、去重、群管、私聊、插件生命周期与重启。集成测试仅供一次性测试目录使用，会创建管理员且写入测试数据。
 
 接口参考：[QQ 机器人开发文档](https://bot.q.qq.com/wiki/)、[群消息事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)、[群禁言](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_restrict_chat_setting.post.html)、[入群审批](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_approval_join_request_member_openid.post.html)。

@@ -23,7 +23,7 @@ from .plugins import SPOOL, invoke, seed, unpack
 from .qq import QQ, QQError, signing
 from .store import Store, encode, password, verify
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 @asynccontextmanager
@@ -94,7 +94,8 @@ async def require(r: Request):
     user = db.get("admin")
     if (
         not user
-        or db.cache.get("session:" + r.cookies.get("myth", "")) != user["epoch"]
+        or db.cache.get(db.cache_key("session:" + r.cookies.get("myth", "")))
+        != user["epoch"]
     ):
         raise HTTPException(401, "请重新登录")
     return user
@@ -102,7 +103,8 @@ async def require(r: Request):
 
 @app.get("/health")
 async def health():
-    db.sql("SELECT 1")
+    if not (db.root / "identity.json").is_file():
+        raise HTTPException(503, "数据目录不可用")
     db.cache.ping()
     if not ready():
         raise HTTPException(503, "插件执行器未就绪")
@@ -134,7 +136,7 @@ class Login(BaseModel):
 
 @app.post("/api/login")
 async def login(body: Login, r: Request, response: Response):
-    key = "login:" + r.client.host
+    key = db.cache_key("login:" + r.client.host)
     n = db.cache.incr(key)
     if n == 1:
         db.cache.expire(key, 300)
@@ -153,11 +155,12 @@ async def login(body: Login, r: Request, response: Response):
         }
         db.put("admin", user)
         db.log("系统", "管理员初始化完成")
+        db.cleanup()
     elif not verify(body.password, user["hash"]) or body.name != user["name"]:
         raise HTTPException(403, "账号或密码错误")
     db.cache.delete(key)
     session = secrets.token_hex(32)
-    db.cache.setex("session:" + session, 43200, user["epoch"])
+    db.cache.setex(db.cache_key("session:" + session), 43200, user["epoch"])
     response.set_cookie(
         "myth",
         session,
@@ -175,7 +178,7 @@ api = APIRouter(prefix="/api", dependencies=[Depends(require)])
 
 @api.post("/logout")
 async def logout(r: Request, response: Response):
-    db.cache.delete("session:" + r.cookies["myth"])
+    db.cache.delete(db.cache_key("session:" + r.cookies["myth"]))
     response.delete_cookie("myth")
     return {}
 
@@ -204,7 +207,7 @@ async def summary():
         "runner": ready(),
         "uptime": int(time.time() - started),
         "memory": round(psutil.Process().memory_info().rss / 2**20),
-        "queue": db.sql("SELECT COUNT(*) FROM inbox WHERE pending=1")[0][0],
+        "queue": len(db.pending),
         "logs": db.logs()[:8],
     }
 
@@ -369,7 +372,7 @@ async def uninstall(pid: str):
         raise HTTPException(400)
     db.put("removed:" + pid, True)
     db.delete("plugin:" + pid)
-    db.sql("DELETE FROM records WHERE instr(k,?)=1", ("data:" + pid + ":",))
+    db.delete_prefix("data:" + pid + ":")
     db.log("插件", pid + " 已卸载")
     return {}
 

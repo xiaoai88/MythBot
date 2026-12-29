@@ -1,4 +1,4 @@
-"""Only run on an empty test database with a disposable Redis and a running runner."""
+"""Only run on an empty data directory with a disposable Redis and a running runner."""
 
 import io
 import json
@@ -65,7 +65,7 @@ def exercise():
         return httpx.Response(200, json={})
 
     with TestClient(main.app) as c:
-        assert c.get("/api/status").json()["setup"], "Use a fresh test database"
+        assert c.get("/api/status").json()["setup"], "Use a fresh test directory"
         assert c.get("/health").status_code == 200
         assert c.get("/api/config").status_code == 401
         assert c.post("/api/login", json={}).status_code == 403

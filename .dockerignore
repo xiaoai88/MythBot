@@ -10,3 +10,5 @@ web/src/
 .venv/
 tests/
 *.zip
+data/
+.maintenance.lock

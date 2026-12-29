@@ -16,6 +16,7 @@ set -e
 case "$1 $2" in
   'compose version'|'info ') exit 0 ;;
   'volume inspect') exit 1;;
+  'compose ps') exit 0;;
   'compose port') echo "${MAPPING:-}";;
   'ps --format') echo "${PUBLISHED:-}";;
   'compose --env-file')
@@ -34,7 +35,7 @@ class PortTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name)
-        for file in ("install.sh", "compose.yaml"):
+        for file in ("install.sh", "compose.yaml", "manage.py", "cleanup.sh"):
             shutil.copy(ROOT / file, self.path / file)
         docker = self.path / "docker"
         docker.write_text(DOCKER)
@@ -96,8 +97,10 @@ class PortTest(unittest.TestCase):
         self.assertEqual(old, self.env.read_bytes())
         self.invoke(PORT="9092")
         self.invoke()
-        expected = old.replace(b"PORT=9090\n", b"") + b"PORT=9092\n"
-        self.assertEqual(expected, self.env.read_bytes())
+        self.assertEqual(
+            sorted(old.replace(b"PORT=9090", b"PORT=9092").splitlines()),
+            sorted(self.env.read_bytes().splitlines()),
+        )
         self.assertEqual(self.env.stat().st_mode & 0o777, 0o600)
 
     def test_default_and_mapping(self):
@@ -110,11 +113,35 @@ class PortTest(unittest.TestCase):
                 cwd=self.path,
                 env={k: v for k, v in os.environ.items() if k not in ("PORT", "BIND")},
             )
-            ports = json.loads(data)["services"]["app"]["ports"]
-            self.assertEqual(len(ports), 1)
-            self.assertEqual(ports[0]["host_ip"], "127.0.0.1")
-            self.assertEqual(int(ports[0]["published"]), 19090)
-            self.assertEqual(ports[0]["target"], 8080)
+            services = json.loads(data)["services"]
+            self.assertEqual(set(services), {"app", "runner"})
+            self.assertEqual(services["app"]["network_mode"], "host")
+            self.assertEqual(services["app"]["environment"]["PORT"], "19090")
+
+    def test_missing_redis(self):
+        with socket.socket() as blocked:
+            blocked.bind(("127.0.0.1", 0))
+            p = self.invoke("--redis-port", str(blocked.getsockname()[1]), status=1)
+            self.assertIn("宝塔", p.stderr)
+            self.assertFalse(self.env.exists())
+            self.assertFalse((self.path / "selected").exists())
+
+    def test_old_partial_install(self):
+        self.env.write_text(
+            "DB_ROOT=old\nCACHE_PASSWORD=old\nDB_PASSWORD=old\nSETUP_TOKEN=keep\nMASTER_KEY="
+            + "ab" * 32
+            + "\nPORT=8081\nBIND=127.0.0.1\n"
+        )
+        self.invoke()
+        self.assertNotIn("old", self.env.read_text())
+        self.assertIn("SETUP_TOKEN=keep", self.env.read_text())
+        self.assertIn("PORT=8081", self.env.read_text())
+        (self.path / ".env.backup").write_text("keep")
+        (self.path / ".env.mythbot.123456").touch()
+        subprocess.run(["bash", "cleanup.sh"], cwd=self.path, check=True)
+        self.assertTrue((self.path / ".env.backup").exists())
+        self.assertFalse((self.path / ".env.mythbot.123456").exists())
+        self.assertTrue(self.env.exists())
 
     def test_invalid(self):
         for value in ("0", "65536", "-1", "", "12.3", "90xx", "1 2"):

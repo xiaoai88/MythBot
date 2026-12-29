@@ -19,17 +19,28 @@ jobs:
           npm --prefix web ci --no-audit --no-fund
           npm --prefix web run build
           python build.py
-          python tests/ports.py
+      - name: Test external Redis and installer
+        run: |
+          if ! command -v redis-server; then
+            sudo apt-get update -qq
+            sudo apt-get install -y redis-server
+          fi
+          redis-server --daemonize yes --bind 127.0.0.1 --port 16379 --save "" --requirepass 'ci@$# beta'
+          REDIS_PORT=16379 REDIS_PASSWORD='ci@$# beta' python tests/ports.py
       - name: Build and start
         run: |
-          bash install.sh --port 19090 | sed '/首次安装码/d'
+          REDIS_PASSWORD='ci@$# beta' bash install.sh --port 19090 --redis-port 16379 | sed '/首次安装码/d'
           curl -fsS http://127.0.0.1:19090/health
           curl -fsS http://127.0.0.1:19090/ | grep '神话机器人'
       - name: Test disposable installation
         run: |
+          test "$(docker compose config --services | sort | xargs)" = "app runner"
           docker compose stop app
+          docker compose run --rm --no-deps -T -v "$PWD/tests:/opt/myth/tests:ro" -e PYTHONPATH=/opt/myth/mythbot.pyz app python -m tests.local_store
           docker compose run --rm --no-deps -T -v "$PWD/tests:/opt/myth/tests:ro" -e PYTHONPATH=/opt/myth/mythbot.pyz app python -m tests.integration
-          docker compose up -d --wait
+          bash install.sh | sed '/首次安装码/d'
+          bash backup.sh
+          tar -tzf backups/*.tar.gz | grep identity.json
           curl -fsS http://127.0.0.1:19090/api/status | grep '"setup":false'
       - if: failure()
         run: docker compose logs --tail 60 app runner

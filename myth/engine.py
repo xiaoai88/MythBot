@@ -152,6 +152,7 @@ class Engine:
                     encode([e["app"], e["group"], e["user"], text.strip()]).encode()
                 ).hexdigest()
             )
+            key = self.db.cache_key(key)
             n = self.db.cache.incr(key)
             if n == 1:
                 self.db.cache.expire(key, 30)
@@ -192,6 +193,7 @@ class Engine:
         mode = policy["mode"]
         n = 0
         if mode == "mute":
+            key = self.db.cache_key(key)
             n = self.db.cache.incr(key)
             if n == 1:
                 self.db.cache.expire(key, 86400)
@@ -409,15 +411,12 @@ class Engine:
                                 )
                             except Exception as ex:  # noqa: BLE001 - isolate failures at the dispatch boundary
                                 self.db.log("异常", pid + " " + reason(ex))
-                rows = self.db.sql(
-                    "SELECT id,app,body,stamp FROM inbox WHERE pending=1 ORDER BY id LIMIT 1"
-                )
-                if not rows:
-                    await asyncio.sleep(0.25)
+                # Claim before applying moderation to avoid repeating a punishment.
+                job = self.db.claim()
+                if not job:
+                    await asyncio.sleep(0.12)
                     continue
-                i, app, body, stamp = rows[0]
-                # Claim before side effects. Never retry a possibly executed punishment.
-                self.db.sql("UPDATE inbox SET pending=0,body=NULL WHERE id=?", (i,))
+                app, body, stamp = job
                 if now - stamp > 240:
                     self.db.log("异常", app + " 事件已过期")
                 else:
@@ -425,7 +424,7 @@ class Engine:
             except Exception as ex:  # noqa: BLE001 - isolate failures at the dispatch boundary
                 try:
                     self.db.log("异常", "事件队列 " + reason(ex))
-                except Exception as err:  # noqa: BLE001 - database may be unavailable
+                except Exception as err:  # noqa: BLE001 - storage may be unavailable
                     logging.getLogger(__name__).error(
                         "事件日志不可用 %s", type(err).__name__
                     )
